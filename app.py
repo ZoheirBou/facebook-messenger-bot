@@ -1,207 +1,439 @@
+
 import os
 import re
+import time
+import hmac
+import hashlib
 import logging
-from urllib.parse import urlencode
-
+import threading
 import requests
+
 from flask import Flask, request
 
-# ===================== الإعدادات =====================
-PAGE_ACCESS_TOKEN = os.getenv("PAGE_ACCESS_TOKEN", "ضع_توكن_الصفحة_هنا")
-VERIFY_TOKEN = os.getenv("VERIFY_TOKEN", "my_verify_token")
-
-CLIENT_ID = os.getenv("DJEZZY_CLIENT_ID", "87pIExRhxBb3_wGsA5eSEfyATloa")
-CLIENT_SECRET = os.getenv("DJEZZY_CLIENT_SECRET", "uf82p68Bgisp8Yg1Uz8Pf6_v1XYa")
-PACKAGE_CODE = "GIFTWALKWIN6GDAY"
-BASE_URL = "https://apim.djezzy.dz/mobile-api"
-GRAPH_URL = "https://graph.facebook.com/v19.0/me/messages"
-
-logging.basicConfig(level=logging.INFO)
 app = Flask(__name__)
+logging.basicConfig(level=logging.INFO)
 
-# حالة كل مستخدم أثناء عملية التفعيل
+PAGE_TOKEN = os.getenv("PAGE_ACCESS_TOKEN", "")
+VERIFY_TOKEN = os.getenv("VERIFY_TOKEN", "")
+APP_SECRET = os.getenv("APP_SECRET", "")
+GRAPH_VERSION = os.getenv("GRAPH_VERSION", "v23.0")
+
+API = f"https://graph.facebook.com/{GRAPH_VERSION}/me/messages"
+
+PAGE1 = "https://www.facebook.com/profile.php?id=61586856437485"
+PAGE2 = "https://www.facebook.com/profile.php?id=61583552454935"
+PAGE3 = "https://www.facebook.com/"
+DEVELOPER = "https://www.facebook.com/profile.php?id=61593691683164"
+
 users = {}
+lock = threading.RLock()
 
 
-# ===================== دوال Djezzy =====================
-def normalize_phone(value):
-    number = re.sub(r"[\s().-]", "", value.strip())
-    if number.startswith("+213"):
-        number = number[4:]
-    elif number.startswith("213"):
-        number = number[3:]
-    if number.startswith("0"):
-        number = number[1:]
-    if not re.fullmatch(r"[5-7]\d{8}", number):
-        raise ValueError("أرسل رقم جيزي صحيحاً، مثال: 0777470445")
-    return "213" + number
+def state(user, stage):
+    with lock:
+        users.setdefault(user, {})["stage"] = stage
 
 
-def error_message(response):
+def get_stage(user):
+    with lock:
+        return users.get(user, {}).get("stage", "start")
+
+
+def send(user, message):
+    if not PAGE_TOKEN:
+        logging.error("Missing PAGE_ACCESS_TOKEN")
+        return
+
     try:
-        data = response.json()
-        return data.get("error_description") or data.get("message")
-    except Exception:
-        return None
+        r = requests.post(
+            API,
+            params={"access_token": PAGE_TOKEN},
+            json={
+                "recipient": {"id": user},
+                "message": {"text": message}
+            },
+            timeout=15
+        )
+        r.raise_for_status()
+    except requests.RequestException:
+        logging.exception("Messenger send error")
 
 
-def api_request(method, url, **kwargs):
-    response = requests.request(method, url, timeout=30, **kwargs)
-    if not response.ok:
-        raise RuntimeError(error_message(response) or f"خطأ من الخادم: {response.status_code}")
-    return response
+def send_buttons(user, message, items):
+    if not PAGE_TOKEN:
+        return
+
+    try:
+        r = requests.post(
+            API,
+            params={"access_token": PAGE_TOKEN},
+            json={
+                "recipient": {"id": user},
+                "message": {
+                    "attachment": {
+                        "type": "template",
+                        "payload": {
+                            "template_type": "button",
+                            "text": message,
+                            "buttons": items
+                        }
+                    }
+                }
+            },
+            timeout=15
+        )
+        r.raise_for_status()
+    except requests.RequestException:
+        logging.exception("Messenger button error")
 
 
-def send_otp(phone):
-    query = urlencode({"msisdn": phone, "client_id": CLIENT_ID, "scope": "smsotp"})
-    api_request(
-        "POST",
-        f"{BASE_URL}/oauth2/registration?{query}",
-        json={
-            "consent-agreement": [{"marketing-notifications": False}],
-            "is-consent": True,
-        },
-        headers={"Content-Type": "application/json", "User-Agent": "MobileApp/3.0.9"},
-    )
+def web_button(title, url):
+    return {
+        "type": "web_url",
+        "title": title,
+        "url": url
+    }
 
 
-def verify_otp(phone, otp):
-    data = urlencode({
-        "otp": otp,
-        "mobileNumber": phone,
-        "scope": "djezzyAppV2",
-        "client_id": CLIENT_ID,
-        "client_secret": CLIENT_SECRET,
-        "grant_type": "mobile",
-    })
-    response = api_request(
-        "POST",
-        f"{BASE_URL}/oauth2/token",
-        data=data,
-        headers={
-            "Content-Type": "application/x-www-form-urlencoded",
-            "User-Agent": "Dalvik/2.1.0 (Linux; Android 11)",
-        },
-    )
-    token = response.json().get("access_token")
-    if not token:
-        raise RuntimeError("لم يتم استلام رمز الدخول من Djezzy")
-    return token
+def post_button(title, payload):
+    return {
+        "type": "postback",
+        "title": title,
+        "payload": payload
+    }
 
 
-def activate(phone, token):
-    response = requests.post(
-        f"{BASE_URL}/services/walk/activate-reward/{phone}",
-        json={"packageCode": PACKAGE_CODE},
-        headers={
-            "Authorization": f"Bearer {token}",
-            "Content-Type": "application/json",
-            "User-Agent": "MobileApp/3.0.9",
-        },
-        timeout=30,
-    )
-    if response.status_code == 403:
-        raise RuntimeError("العرض غير متاح أو تم استعماله مسبقاً")
-    if not response.ok:
-        raise RuntimeError(error_message(response) or f"فشل التفعيل: {response.status_code}")
+def quick_menu(user, title, options):
+    state(user, "menu")
+    send(user, title)
+
+    for name, payload in options:
+        send(user, name)
+        send_quick(user, name, payload)
 
 
-# ===================== دوال ماسنجر =====================
-def send_message(psid, text, buttons=None):
-    """إرسال رسالة؛ buttons قائمة نصوص تظهر كأزرار سريعة."""
-    message = {"text": text}
-    if buttons:
-        message["quick_replies"] = [
-            {"content_type": "text", "title": b, "payload": b} for b in buttons
+def send_quick(user, title, payload):
+    try:
+        requests.post(
+            API,
+            params={"access_token": PAGE_TOKEN},
+            json={
+                "recipient": {"id": user},
+                "message": {
+                    "text": title,
+                    "quick_replies": [{
+                        "content_type": "text",
+                        "title": title,
+                        "payload": payload
+                    }]
+                }
+            },
+            timeout=15
+        ).raise_for_status()
+    except requests.RequestException:
+        logging.exception("Quick reply error")
+
+
+def start(user):
+    state(user, "first")
+
+    send_buttons(
+        user,
+        "🎁 مرحباً بك في بوت العروض!\n"
+        "يرجى متابعة الصفحتين للمتابعة:",
+        [
+            web_button("متابعة الصفحة الأولى", PAGE1),
+            web_button("متابعة الصفحة الثانية", PAGE2),
+            post_button("تم، أنهيت ✅", "FIRST_DONE")
         ]
-    r = requests.post(
-        GRAPH_URL,
-        params={"access_token": PAGE_ACCESS_TOKEN},
-        json={"recipient": {"id": psid}, "message": message, "messaging_type": "RESPONSE"},
-        timeout=30,
     )
-    if not r.ok:
-        logging.warning("Messenger send error: %s", r.text)
 
 
-def handle_message(psid, text):
-    text = text.strip()
+def second_page(user):
+    state(user, "second")
 
-    if text in ("إلغاء", "CANCEL"):
-        users.pop(psid, None)
-        send_message(psid, "تم إلغاء العملية.", ["ابدأ"])
+    send_buttons(
+        user,
+        "📢 بقيت خطوة واحدة!\n"
+        "يرجى متابعة الصفحة الإضافية:",
+        [
+            web_button("متابعة الصفحة الإضافية", PAGE3),
+            post_button("تم، أنهيت المتابعة ✅", "SECOND_DONE")
+        ]
+    )
+
+
+def ask_phone(user):
+    state(user, "phone")
+    send(user, "📱 أدخل رقم هاتفك المكون من 10 أرقام.")
+
+
+def main_menu(user):
+    state(user, "main")
+
+    send_buttons(
+        user,
+        "🎁 القائمة الرئيسية\nاختر الخدمة:",
+        [
+            post_button("جيزي 🔴", "CHOOSE_DJEZZY"),
+            post_button("أوريدو 🔴", "CHOOSE_OOREDOO"),
+            post_button("الدعم والمساعدة 🛠️", "SUPPORT")
+        ]
+    )
+
+
+def show_djezzy(user):
+    state(user, "djezzy")
+
+    quick_menu(user, "🎁 عروض جيزي - اختر الخدمة:", [
+        ("تفعيل 2G 🎁", "D_2G"),
+        ("كم هو رصيدي 💳", "D_BALANCE"),
+        ("عروض إنترنت 🌍", "D_INTERNET"),
+        ("إرسال دعوة 👥", "D_INVITE"),
+        ("فحص دعوة 🎁", "D_CHECK"),
+        ("6G الخاص بيوم الجمعة 🎁", "D_FRIDAY"),
+        ("الدعم 🛠️", "SUPPORT"),
+        ("الرئيسية 🏠", "HOME")
+    ])
+
+
+def show_ooredoo(user):
+    state(user, "ooredoo")
+
+    quick_menu(user, "🎁 عروض أوريدو - اختر الخدمة:", [
+        ("هدية يومية 🎁", "O_DAILY"),
+        ("هدية إضافية 🎁", "O_EXTRA"),
+        ("سناب شات 👻", "O_SNAP"),
+        ("تفعيل تقنية 5G 🌍", "O_5G"),
+        ("الدعم 🛠️", "SUPPORT"),
+        ("الرئيسية 🏠", "HOME")
+    ])
+
+
+def support(user):
+    state(user, "support")
+
+    send_buttons(
+        user,
+        "🛠️ مركز المساعدة والدعم\n"
+        "اختر ما تريد:",
+        [
+            post_button("المساعدة ❓", "HELP"),
+            post_button("الإبلاغ عن مشكلة ⚠️", "REPORT"),
+            web_button("التواصل مع المطور 📩", DEVELOPER),
+        ]
+    )
+
+    send_quick(user, "العودة للقائمة الرئيسية 🏠", "HOME")
+
+
+def help_user(user):
+    state(user, "support")
+    send(
+        user,
+        "❓ طريقة استخدام البوت:\n\n"
+        "1- أكمل خطوات البداية.\n"
+        "2- أدخل رقم هاتف صحيح من 10 أرقام.\n"
+        "3- اختر شركة الاتصالات.\n"
+        "4- اختر العرض الذي تريده.\n\n"
+        "لا ترسل كلمات المرور أو رموز التحقق لأي شخص."
+    )
+    send_quick(user, "العودة للقائمة الرئيسية 🏠", "HOME")
+
+
+def report_problem(user):
+    state(user, "report")
+    send(
+        user,
+        "⚠️ الإبلاغ عن مشكلة\n"
+        "اكتب وصف المشكلة التي واجهتك."
+    )
+
+
+def delayed_error(user, is_2g):
+    time.sleep(10)
+
+    if is_2g:
+        send(
+            user,
+            "تعذّر تفعيل عرض 2 جيغا ❌\n\n"
+            "الشرط: تفعيل عرض إنترنت بقيمة 100 دج أو أكثر، "
+            "مرة واحدة على الأقل خلال الشهر الجاري.\n\n"
+            "بعد استيفاء الشرط، أعد المحاولة من القائمة."
+        )
+    else:
+        send(
+            user,
+            "حدث خطأ ❗\n"
+            "السيرفر غير متاح في الوقت الحالي 📶\n"
+            "يرجى التواصل مع المطور إذا استمرت المشكلة."
+        )
+
+    send_quick(user, "القائمة الرئيسية 🏠", "HOME")
+
+
+def handle_choice(user, code):
+    if code == "FIRST_DONE":
+        second_page(user)
         return
 
-    if text in ("ابدأ", "start", "/start", "Get Started", "GET_STARTED"):
-        users[psid] = {"step": "phone"}
-        send_message(psid, "أهلاً بك في تفعيل عرض Djezzy.\nأرسل رقم جيزي للبدء:", ["إلغاء"])
+    if code == "SECOND_DONE":
+        ask_phone(user)
         return
 
-    state = users.get(psid)
-    if not state:
-        send_message(psid, "اضغط «ابدأ» للبدء.", ["ابدأ"])
+    if code == "HOME":
+        main_menu(user)
         return
 
-    try:
-        if state["step"] == "phone":
-            phone = normalize_phone(text)
-            state["phone"] = phone
-            send_otp(phone)
-            state["step"] = "otp"
-            send_message(psid, "📩 تم إرسال رمز SMS. أرسل رمز OTP الذي وصلك.", ["إلغاء"])
+    if code == "SUPPORT":
+        support(user)
+        return
 
-        elif state["step"] == "otp":
-            if not re.fullmatch(r"\d{4,8}", text):
-                send_message(psid, "رمز OTP يجب أن يتكون من 4 إلى 8 أرقام.", ["إلغاء"])
-                return
-            state["token"] = verify_otp(state["phone"], text)
-            state["step"] = "confirm"
-            send_message(psid, "✅ تم التحقق. اضغط «تفعيل العرض» للمتابعة.", ["تفعيل العرض", "إلغاء"])
+    if code == "HELP":
+        help_user(user)
+        return
 
-        elif state["step"] == "confirm" and text == "تفعيل العرض":
-            activate(state["phone"], state["token"])
-            users.pop(psid, None)
-            send_message(psid, "🎉 تم تفعيل العرض بنجاح!", ["ابدأ"])
+    if code == "REPORT":
+        report_problem(user)
+        return
 
+    if code == "CHOOSE_DJEZZY":
+        show_djezzy(user)
+        return
+
+    if code == "CHOOSE_OOREDOO":
+        show_ooredoo(user)
+        return
+
+    valid = {
+        "D_2G", "D_BALANCE", "D_INTERNET",
+        "D_INVITE", "D_CHECK", "D_FRIDAY",
+        "O_DAILY", "O_EXTRA", "O_SNAP", "O_5G"
+    }
+
+    if code in valid:
+        send(
+            user,
+            "تم تسجيل طلبك بنجاح ✅\n"
+            "لا نطلب منك رمز تحقق SMS."
+        )
+
+        threading.Thread(
+            target=delayed_error,
+            args=(user, code == "D_2G"),
+            daemon=True
+        ).start()
+
+
+def handle_text(user, text):
+    stage = get_stage(user)
+
+    if stage == "phone":
+        number = text.strip()
+
+        if not re.fullmatch(r"(05|07)[0-9]{8}", number):
+            send(user, "❌ أدخل رقماً صحيحاً من 10 أرقام يبدأ بـ 05 أو 07.")
+            return
+
+        if number.startswith("07"):
+            show_djezzy(user)
         else:
-            send_message(psid, "اتبع الأزرار الظاهرة أو اضغط «ابدأ».", ["ابدأ"])
+            show_ooredoo(user)
 
-    except Exception as exc:
-        logging.exception("Activation error")
-        send_message(psid, f"❌ {exc}", ["ابدأ"])
+    elif stage == "report":
+        send(
+            user,
+            "✅ تم استلام وصف المشكلة في المحادثة.\n"
+            "يمكنك التواصل مع المطور للإبلاغ عنها:"
+        )
+        send_buttons(
+            user,
+            "📩 حساب المطور:",
+            [web_button("التواصل مع المطور", DEVELOPER)]
+        )
+        state(user, "support")
+
+    else:
+        start(user)
 
 
-# ===================== Webhook =====================
+def valid_signature(body, signature):
+    if not APP_SECRET:
+        return True
+
+    if not signature or not signature.startswith("sha256="):
+        return False
+
+    expected = hmac.new(
+        APP_SECRET.encode(),
+        body,
+        hashlib.sha256
+    ).hexdigest()
+
+    return hmac.compare_digest(expected, signature[7:])
+
+
+@app.route("/", methods=["GET"])
+def home():
+    return "Messenger Bot V2 is running!"
+
+
 @app.route("/webhook", methods=["GET"])
 def verify():
-    if (request.args.get("hub.mode") == "subscribe"
-            and request.args.get("hub.verify_token") == VERIFY_TOKEN):
+    if (
+        request.args.get("hub.mode") == "subscribe"
+        and request.args.get("hub.verify_token") == VERIFY_TOKEN
+    ):
         return request.args.get("hub.challenge", ""), 200
-    return "Forbidden", 403
+
+    return "Verification failed", 403
 
 
 @app.route("/webhook", methods=["POST"])
 def webhook():
+    if not valid_signature(
+        request.get_data(),
+        request.headers.get("X-Hub-Signature-256")
+    ):
+        return "Invalid signature", 403
+
     data = request.get_json(silent=True) or {}
+
     if data.get("object") != "page":
-        return "ignored", 200
+        return "Not a page event", 404
 
     for entry in data.get("entry", []):
         for event in entry.get("messaging", []):
-            psid = event.get("sender", {}).get("id")
-            if not psid:
+            user = event.get("sender", {}).get("id")
+
+            if not user:
                 continue
-            if "postback" in event:
-                handle_message(psid, event["postback"].get("payload", ""))
-            elif "message" in event and not event["message"].get("is_echo"):
-                msg = event["message"]
-                text = msg.get("quick_reply", {}).get("payload") or msg.get("text")
-                if text:
-                    handle_message(psid, text)
-    return "ok", 200
+
+            if event.get("message", {}).get("is_echo"):
+                continue
+
+            postback = event.get("postback", {})
+            if postback.get("payload"):
+                handle_choice(user, postback["payload"])
+                continue
+
+            message = event.get("message", {})
+            quick = message.get("quick_reply", {})
+
+            if quick.get("payload"):
+                handle_choice(user, quick["payload"])
+                continue
+
+            text = message.get("text", "")
+
+            if text:
+                handle_text(user, text)
+
+    return "EVENT_RECEIVED", 200
 
 
 if __name__ == "__main__":
-    if PAGE_ACCESS_TOKEN == "ضع_توكن_الصفحة_هنا":
-        raise SystemExit("ضع PAGE_ACCESS_TOKEN أولاً.")
-    app.run(host="0.0.0.0", port=int(os.getenv("PORT", 5000)))
+    app.run(
+        host="0.0.0.0",
+        port=int(os.getenv("PORT", 5000))
+    )
