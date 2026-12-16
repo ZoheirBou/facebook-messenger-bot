@@ -10,9 +10,13 @@ import requests
 from flask import Flask, request
 
 app = Flask(__name__)
-logging.basicConfig(level=logging.INFO)
 
-# إعدادات Meta من Environment Variables في Render
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s %(levelname)s: %(message)s"
+)
+
+# إعدادات Meta
 VERIFY_TOKEN = os.getenv("VERIFY_TOKEN", "")
 PAGE_ACCESS_TOKEN = os.getenv("PAGE_ACCESS_TOKEN", "")
 APP_SECRET = os.getenv("APP_SECRET", "")
@@ -23,14 +27,15 @@ PAGE1 = "https://www.facebook.com/profile.php?id=61586856437485"
 PAGE2 = "https://www.facebook.com/profile.php?id=61583552454935"
 DEVELOPER = "https://www.facebook.com/profile.php?id=61593691683164"
 
-# حالة المستخدمين
+# حفظ حالة المستخدمين مؤقتاً
 users = {}
 
-logging.info("Messenger bot starting...")
 
+# =========================
+# إرسال رسالة نصية
+# =========================
 
 def send_message(user_id, message):
-    """إرسال رسالة نصية مع إظهار خطأ Meta الحقيقي."""
     if not PAGE_ACCESS_TOKEN:
         logging.error("PAGE_ACCESS_TOKEN is missing")
         return False
@@ -63,17 +68,16 @@ def send_message(user_id, message):
 
         return True
 
-    except requests.RequestException as error:
-        logging.exception("SEND MESSAGE ERROR: %s", error)
+    except requests.RequestException:
+        logging.exception("MESSAGE SEND ERROR")
         return False
 
 
-def send_buttons(user_id, text, buttons):
-    """إرسال أزرار Messenger."""
-    if not PAGE_ACCESS_TOKEN:
-        logging.error("PAGE_ACCESS_TOKEN is missing")
-        return False
+# =========================
+# إرسال أزرار
+# =========================
 
+def send_buttons(user_id, message, buttons):
     url = f"https://graph.facebook.com/{GRAPH_VERSION}/me/messages"
 
     headers = {
@@ -88,7 +92,7 @@ def send_buttons(user_id, text, buttons):
                 "type": "template",
                 "payload": {
                     "template_type": "button",
-                    "text": text[:640],
+                    "text": message[:640],
                     "buttons": buttons[:3]
                 }
             }
@@ -103,21 +107,31 @@ def send_buttons(user_id, text, buttons):
             timeout=20
         )
 
-        logging.info("META BUTTON STATUS: %s", response.status_code)
+        logging.info("BUTTON STATUS: %s", response.status_code)
 
         if not response.ok:
-            logging.error("META BUTTON RESPONSE: %s", response.text)
+            logging.error("BUTTON RESPONSE: %s", response.text)
             return False
 
         return True
 
-    except requests.RequestException as error:
-        logging.exception("BUTTON ERROR: %s", error)
+    except requests.RequestException:
+        logging.exception("BUTTON ERROR")
         return False
 
 
-def send_quick_replies(user_id, text, choices):
-    """إرسال قائمة اختيارات."""
+# =========================
+# إرسال قوائم الاختيار
+# =========================
+
+def send_quick_replies(user_id, message, choices):
+    url = f"https://graph.facebook.com/{GRAPH_VERSION}/me/messages"
+
+    headers = {
+        "Authorization": f"Bearer {PAGE_ACCESS_TOKEN}",
+        "Content-Type": "application/json"
+    }
+
     replies = []
 
     for title, payload in choices[:13]:
@@ -127,21 +141,10 @@ def send_quick_replies(user_id, text, choices):
             "payload": payload
         })
 
-    if not PAGE_ACCESS_TOKEN:
-        logging.error("PAGE_ACCESS_TOKEN is missing")
-        return False
-
-    url = f"https://graph.facebook.com/{GRAPH_VERSION}/me/messages"
-
-    headers = {
-        "Authorization": f"Bearer {PAGE_ACCESS_TOKEN}",
-        "Content-Type": "application/json"
-    }
-
     data = {
         "recipient": {"id": user_id},
         "message": {
-            "text": text,
+            "text": message,
             "quick_replies": replies
         }
     }
@@ -154,38 +157,42 @@ def send_quick_replies(user_id, text, choices):
             timeout=20
         )
 
-        logging.info("META QUICK STATUS: %s", response.status_code)
+        logging.info("QUICK STATUS: %s", response.status_code)
 
         if not response.ok:
-            logging.error("META QUICK RESPONSE: %s", response.text)
+            logging.error("QUICK RESPONSE: %s", response.text)
             return False
 
         return True
 
-    except requests.RequestException as error:
-        logging.exception("QUICK REPLY ERROR: %s", error)
+    except requests.RequestException:
+        logging.exception("QUICK REPLY ERROR")
         return False
 
+
+# =========================
+# بداية البوت
+# =========================
 
 def start(user_id):
     users[user_id] = "page1"
 
-    welcome = [
-        "مرحبا بك 👋 أهلاً وسهلاً!",
+    greetings = [
+        "مرحباً بك 👋 أهلاً وسهلاً!",
         "أهلاً بك في بوت عروض الإنترنت 📱",
-        "مرحباً! تابع الخطوات للاستفادة من المعلومات والعروض 🎁"
+        "مرحباً! تابع الخطوات للحصول على قائمة الخدمات 🎁"
     ]
 
-    send_message(user_id, random.choice(welcome))
+    send_message(user_id, random.choice(greetings))
 
     send_buttons(
         user_id,
-        "المرحلة الأولى: افتح الصفحة الأولى، ثم اضغط أنهيت.",
+        "المرحلة الأولى: افتح الصفحة الأولى ثم اضغط أنهيت.",
         [
             {
                 "type": "web_url",
                 "url": PAGE1,
-                "title": "متابعة الصفحة الأولى"
+                "title": "الصفحة الأولى"
             },
             {
                 "type": "postback",
@@ -196,17 +203,21 @@ def start(user_id):
     )
 
 
+# =========================
+# المرحلة الثانية
+# =========================
+
 def second_page(user_id):
     users[user_id] = "page2"
 
     send_buttons(
         user_id,
-        "المرحلة الثانية: افتح الصفحة الثانية، ثم اضغط أنهيت.",
+        "المرحلة الثانية: افتح الصفحة الثانية ثم اضغط أنهيت.",
         [
             {
                 "type": "web_url",
                 "url": PAGE2,
-                "title": "متابعة الصفحة الثانية"
+                "title": "الصفحة الثانية"
             },
             {
                 "type": "postback",
@@ -217,27 +228,40 @@ def second_page(user_id):
     )
 
 
+# =========================
+# طلب رقم الهاتف
+# =========================
+
 def ask_phone(user_id):
     users[user_id] = "phone"
 
     send_message(
         user_id,
         "أدخل رقم هاتفك 📱\n"
-        "يجب أن يتكون من 10 أرقام ويبدأ بـ 05 أو 07.\n"
-        "لا ترسل أي رمز تحقق SMS أو كلمة مرور."
+        "يجب أن يتكون من 10 أرقام ويبدأ بـ05 أو 07."
     )
 
+
+# =========================
+# القائمة الرئيسية
+# =========================
 
 def main_menu(user_id):
     number = users.get(user_id + "_number", "")
 
     if number.startswith("07"):
         show_djezzy(user_id)
+
     elif number.startswith("05"):
         show_ooredoo(user_id)
+
     else:
         ask_phone(user_id)
 
+
+# =========================
+# قائمة جيزي
+# =========================
 
 def show_djezzy(user_id):
     users[user_id] = "menu"
@@ -258,6 +282,10 @@ def show_djezzy(user_id):
     )
 
 
+# =========================
+# قائمة أوريدو
+# =========================
+
 def show_ooredoo(user_id):
     users[user_id] = "menu"
 
@@ -275,6 +303,45 @@ def show_ooredoo(user_id):
     )
 
 
+# =========================
+# رسائل الخدمات
+# =========================
+
+def service_info(user_id, service):
+
+    if service == "D_2G":
+
+        message = (
+            "تعذّر تفعيل عرض 2 جيغا ❌\n\n"
+            "الشرط: تفعيل عرض إنترنت بقيمة 100 دج أو أكثر، "
+            "مرة واحدة على الأقل خلال الشهر الجاري.\n\n"
+            "بعد استيفاء الشرط، أعد المحاولة من القائمة."
+        )
+
+    else:
+
+        message = (
+            "حدث خطأ ❗\n"
+            "السيرفر غير متاح في الوقت الحالي 📶\n"
+            "يرجى التواصل مع المطور إذا استمرت المشكلة."
+        )
+
+    send_message(user_id, message)
+
+    send_quick_replies(
+        user_id,
+        "اختر ماذا تريد:",
+        [
+            ("القائمة الرئيسية", "HOME"),
+            ("الدعم", "SUPPORT")
+        ]
+    )
+
+
+# =========================
+# الدعم والمساعدة
+# =========================
+
 def support(user_id):
     users[user_id] = "support"
 
@@ -285,7 +352,7 @@ def support(user_id):
             ("المساعدة", "HELP"),
             ("الإبلاغ عن مشكلة", "REPORT"),
             ("التواصل مع المطور", "DEVELOPER"),
-            ("العودة للقائمة", "HOME")
+            ("الرئيسية", "HOME")
         ]
     )
 
@@ -296,7 +363,7 @@ def help_user(user_id):
         "للمساعدة:\n"
         "1- اختر الخدمة المناسبة.\n"
         "2- اتبع التعليمات الظاهرة.\n"
-        "3- لا تشارك رمز OTP أو كلمة مرور مع أي شخص."
+        "3- لا ترسل رمز OTP أو كلمة المرور لأي شخص."
     )
 
 
@@ -305,41 +372,31 @@ def report_problem(user_id):
 
     send_message(
         user_id,
-        "اكتب وصف المشكلة في رسالة واحدة، "
-        "ولا تضع فيها كلمة مرور أو رمز تحقق."
+        "اكتب وصف المشكلة في رسالة واحدة.\n"
+        "لا ترسل كلمة مرور أو رمز تحقق."
     )
 
 
-def service_info(user_id, service):
-    messages = {
-        "D_2G": "خدمة 2G: لا يمكن للبوت تفعيلها مباشرة. تحقق من شروط جيزي عبر القنوات الرسمية.",
-        "D_BALANCE": "لمعرفة رصيدك، استخدم تطبيق جيزي أو رمز الخدمة الرسمي.",
-        "D_OFFERS": "للاطلاع على عروض الإنترنت الحالية، تحقق من تطبيق جيزي الرسمي.",
-        "D_INVITE": "خدمة الدعوات غير متاحة للتنفيذ الآلي من هذا البوت.",
-        "D_CHECK": "لا يمكن للبوت التحقق من الدعوات بشكل مباشر.",
-        "D_FRIDAY": "تحقق من عرض الجمعة وشروطه عبر قنوات جيزي الرسمية.",
-        "O_DAILY": "تحقق من الهدايا اليومية عبر تطبيق My Ooredoo.",
-        "O_GIFT": "تحقق من العروض والهدايا المتاحة في تطبيق My Ooredoo.",
-        "O_SNAP": "تحقق من شروط عرض سناب شات عبر أوريدو.",
-        "O_5G": "تحقق من تغطية وشروط 5G عبر الموقع الرسمي لأوريدو."
-    }
-
-    send_message(
+def contact_developer(user_id):
+    send_buttons(
         user_id,
-        messages.get(service, "الخدمة غير متاحة حالياً.")
-    )
-
-    send_quick_replies(
-        user_id,
-        "هل تريد خدمة أخرى؟",
+        "للتواصل مع المطور اضغط الزر:",
         [
-            ("القائمة الرئيسية", "HOME"),
-            ("الدعم", "SUPPORT")
+            {
+                "type": "web_url",
+                "url": DEVELOPER,
+                "title": "حساب المطور"
+            }
         ]
     )
 
 
+# =========================
+# معالجة الأزرار
+# =========================
+
 def handle_choice(user_id, payload):
+
     if payload == "PAGE1_DONE":
         second_page(user_id)
         return
@@ -366,29 +423,33 @@ def handle_choice(user_id, payload):
         return
 
     if payload == "DEVELOPER":
-        send_buttons(
-            user_id,
-            "للتواصل مع المطور:",
-            [
-                {
-                    "type": "web_url",
-                    "url": DEVELOPER,
-                    "title": "حساب المطور"
-                }
-            ]
-        )
+        contact_developer(user_id)
         return
 
-    if payload in (
-        "D_2G", "D_BALANCE", "D_OFFERS",
-        "D_INVITE", "D_CHECK", "D_FRIDAY",
-        "O_DAILY", "O_GIFT", "O_SNAP", "O_5G"
-    ):
+    services = [
+        "D_2G",
+        "D_BALANCE",
+        "D_OFFERS",
+        "D_INVITE",
+        "D_CHECK",
+        "D_FRIDAY",
+        "O_DAILY",
+        "O_GIFT",
+        "O_SNAP",
+        "O_5G"
+    ]
+
+    if payload in services:
         service_info(user_id, payload)
         return
 
 
+# =========================
+# معالجة الرسائل النصية
+# =========================
+
 def handle_text(user_id, message):
+
     message = message.strip()
 
     if not message:
@@ -401,14 +462,21 @@ def handle_text(user_id, message):
         return
 
     if state == "page1":
-        send_message(user_id, "افتح الصفحة الأولى ثم اضغط زر أنهيت.")
+        send_message(
+            user_id,
+            "افتح الصفحة الأولى ثم اضغط زر أنهيت."
+        )
         return
 
     if state == "page2":
-        send_message(user_id, "افتح الصفحة الثانية ثم اضغط زر أنهيت.")
+        send_message(
+            user_id,
+            "افتح الصفحة الثانية ثم اضغط زر أنهيت."
+        )
         return
 
     if state == "phone":
+
         if not re.fullmatch(r"0[57][0-9]{8}", message):
             send_message(
                 user_id,
@@ -417,10 +485,12 @@ def handle_text(user_id, message):
             )
             return
 
-        # لا نخزن رقم الهاتف بشكل دائم
         users[user_id + "_number"] = message
 
-        send_message(user_id, "تم قبول صيغة الرقم بنجاح ✅")
+        send_message(
+            user_id,
+            "تم قبول صيغة الرقم بنجاح ✅"
+        )
 
         if message.startswith("07"):
             show_djezzy(user_id)
@@ -430,27 +500,42 @@ def handle_text(user_id, message):
         return
 
     if state == "report":
-        logging.info("USER REPORT received from sender %s", user_id)
+        logging.info(
+            "A problem report was received from a user."
+        )
+
         send_message(
             user_id,
-            "تم استلام وصف المشكلة في سجل البوت. شكراً لك."
+            "تم استلام وصف المشكلة. "
+            "يمكنك التواصل مع المطور من مركز الدعم."
         )
+
         support(user_id)
         return
 
     if state == "menu":
-        send_message(user_id, "اختر خدمة من الأزرار الموجودة أسفل الرسالة.")
+        send_message(
+            user_id,
+            "من فضلك اختر خدمة من الأزرار الموجودة أسفل الرسالة."
+        )
         return
 
     start(user_id)
 
 
+# =========================
+# التحقق من توقيع Meta
+# =========================
+
 def signature_ok(raw_body):
+
     if not APP_SECRET:
         logging.error("APP_SECRET is missing")
         return False
 
-    signature = request.headers.get("X-Hub-Signature-256", "")
+    signature = request.headers.get(
+        "X-Hub-Signature-256", ""
+    )
 
     if not signature.startswith("sha256="):
         return False
@@ -466,13 +551,22 @@ def signature_ok(raw_body):
     return hmac.compare_digest(expected, received)
 
 
+# =========================
+# الصفحة الرئيسية
+# =========================
+
 @app.route("/", methods=["GET"])
 def home():
     return "Messenger Bot is running!", 200
 
 
+# =========================
+# التحقق من Webhook
+# =========================
+
 @app.route("/webhook", methods=["GET"])
 def verify_webhook():
+
     mode = request.args.get("hub.mode")
     token = request.args.get("hub.verify_token")
     challenge = request.args.get("hub.challenge")
@@ -483,8 +577,13 @@ def verify_webhook():
     return "Verification failed", 403
 
 
+# =========================
+# استقبال رسائل فيسبوك
+# =========================
+
 @app.route("/webhook", methods=["POST"])
 def webhook():
+
     raw_body = request.get_data()
 
     if not signature_ok(raw_body):
@@ -497,25 +596,32 @@ def webhook():
         return "Not a page event", 404
 
     for entry in data.get("entry", []):
+
         for event in entry.get("messaging", []):
-            sender = event.get("sender", {}).get("id")
+
+            sender = event.get(
+                "sender", {}
+            ).get("id")
 
             if not sender:
                 continue
 
-            # تجاهل الرسائل التي أرسلها البوت نفسه
             if event.get("message", {}).get("is_echo"):
                 continue
 
             if "postback" in event:
-                payload = event["postback"].get("payload", "")
+                payload = event["postback"].get(
+                    "payload", ""
+                )
                 handle_choice(sender, payload)
                 continue
 
             message = event.get("message", {})
 
             if "quick_reply" in message:
-                payload = message["quick_reply"].get("payload", "")
+                payload = message["quick_reply"].get(
+                    "payload", ""
+                )
                 handle_choice(sender, payload)
                 continue
 
@@ -528,4 +634,7 @@ def webhook():
 
 
 if __name__ == "__main__":
-    app.run(host="0.0.0.0", port=int(os.getenv("PORT", 10000)))
+    app.run(
+        host="0.0.0.0",
+        port=int(os.getenv("PORT", 10000))
+    )
